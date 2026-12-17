@@ -2,7 +2,7 @@
 *.test
 *.out
 coverage.txt
-up-actual
+/up-actual
 .env
 .env.local
 .DS_Store
