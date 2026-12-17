@@ -1,0 +1,10 @@
+*.exe
+*.test
+*.out
+coverage.txt
+up-actual
+.env
+.env.local
+.DS_Store
+go.work
+go.work.sum
