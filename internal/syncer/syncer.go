@@ -22,6 +22,7 @@ type UpClient interface {
 // ActualClient is the subset of actual.Client used by Syncer.
 type ActualClient interface {
 	Accounts(ctx context.Context) ([]actual.Account, error)
+	CreateAccount(ctx context.Context, name string, offBudget bool) (*actual.Account, error)
 	ImportTransactions(ctx context.Context, accountIDOrName string, inputs []actual.TransactionInput, opts *actual.ImportOptions) (*actual.ImportResult, error)
 	Commit(ctx context.Context) error
 }
@@ -30,6 +31,12 @@ type ActualClient interface {
 type Options struct {
 	// AccountMapping maps Up account ID or Display Name -> Actual account ID or Name.
 	AccountMapping map[string]string
+	// SyncAllAccounts syncs every active Up Bank account, using AccountMapping as
+	// overrides and matching unmapped Up accounts by Display Name.
+	SyncAllAccounts bool
+	// AutoCreateAccounts creates missing target accounts in Actual Budget on the fly
+	// (never deletes or closes existing accounts).
+	AutoCreateAccounts bool
 	// LookbackDays controls how many days of Up history to fetch (0 fetches all history).
 	LookbackDays int
 	// IncludeHeld imports HELD transactions as uncleared (Cleared: false) and flips
@@ -54,10 +61,11 @@ type AccountSummary struct {
 
 // Summary aggregates results across all mapped accounts.
 type Summary struct {
-	Accounts     []AccountSummary
-	TotalAdded   int
-	TotalUpdated int
-	TotalSkipped int
+	Accounts        []AccountSummary
+	CreatedAccounts int
+	TotalAdded      int
+	TotalUpdated    int
+	TotalSkipped    int
 }
 
 // Syncer coordinates fetching transactions from Up Bank and importing them into Actual Budget.
@@ -93,6 +101,48 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 		byName[strings.ToLower(strings.TrimSpace(a.Attributes.DisplayName))] = a
 	}
 
+	actualAccounts, err := s.actual.Accounts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list Actual Budget accounts: %w", err)
+	}
+	actualByID := make(map[string]actual.Account, len(actualAccounts))
+	actualByName := make(map[string]actual.Account, len(actualAccounts))
+	for _, a := range actualAccounts {
+		actualByID[a.ID] = a
+		actualByName[strings.ToLower(strings.TrimSpace(a.Name))] = a
+	}
+
+	type syncTarget struct {
+		upAcct    upbank.Account
+		actualRef string
+	}
+	var targets []syncTarget
+	seenUpIDs := make(map[string]bool)
+
+	for upRef, actualRef := range opts.AccountMapping {
+		upAcct, ok := byID[upRef]
+		if !ok {
+			upAcct, ok = byName[strings.ToLower(strings.TrimSpace(upRef))]
+		}
+		if !ok {
+			return nil, fmt.Errorf("mapped Up Bank account %q not found (run --list-accounts to see valid IDs and names)", upRef)
+		}
+		targets = append(targets, syncTarget{upAcct: upAcct, actualRef: actualRef})
+		seenUpIDs[upAcct.ID] = true
+	}
+
+	if opts.SyncAllAccounts {
+		for _, upAcct := range upAccounts {
+			if seenUpIDs[upAcct.ID] {
+				continue
+			}
+			targets = append(targets, syncTarget{
+				upAcct:    upAcct,
+				actualRef: strings.TrimSpace(upAcct.Attributes.DisplayName),
+			})
+		}
+	}
+
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -105,13 +155,36 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 	summary := &Summary{}
 	importOpts := actual.DefaultImportOptions()
 
-	for upRef, actualRef := range opts.AccountMapping {
-		upAcct, ok := byID[upRef]
-		if !ok {
-			upAcct, ok = byName[strings.ToLower(strings.TrimSpace(upRef))]
-		}
-		if !ok {
-			return nil, fmt.Errorf("mapped Up Bank account %q not found (run --list-accounts to see valid IDs and names)", upRef)
+	for _, target := range targets {
+		upAcct := target.upAcct
+		actualRef := target.actualRef
+
+		// Ensure target Actual account exists (auto-creating if enabled).
+		if _, existsID := actualByID[actualRef]; !existsID {
+			if existing, existsName := actualByName[strings.ToLower(strings.TrimSpace(actualRef))]; existsName {
+				actualRef = existing.ID
+			} else if opts.AutoCreateAccounts {
+				if opts.DryRun {
+					s.logger.Info("dry-run: would create missing Actual account",
+						"upAccount", upAcct.Attributes.DisplayName,
+						"actualAccount", actualRef,
+					)
+				} else {
+					created, err := s.actual.CreateAccount(ctx, actualRef, false)
+					if err != nil {
+						return nil, fmt.Errorf("auto-create Actual account %q: %w", actualRef, err)
+					}
+					actualByID[created.ID] = *created
+					actualByName[strings.ToLower(strings.TrimSpace(created.Name))] = *created
+					actualRef = created.ID
+					summary.CreatedAccounts++
+					s.logger.Info("auto-created missing Actual account",
+						"upAccount", upAcct.Attributes.DisplayName,
+						"actualAccount", created.Name,
+						"actualAccountId", created.ID,
+					)
+				}
+			}
 		}
 
 		txns, err := s.up.Transactions(ctx, upAcct.ID, since)
@@ -122,7 +195,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 		inputs := convertTransactions(txns, opts.IncludeHeld)
 		s.logger.Info("fetched Up Bank transactions",
 			"upAccount", upAcct.Attributes.DisplayName,
-			"actualAccount", actualRef,
+			"actualAccount", target.actualRef,
 			"fetched", len(txns),
 			"eligible", len(inputs),
 		)
@@ -131,7 +204,7 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 			summary.Accounts = append(summary.Accounts, AccountSummary{
 				UpAccountName:    upAcct.Attributes.DisplayName,
 				UpAccountID:      upAcct.ID,
-				ActualAccountRef: actualRef,
+				ActualAccountRef: target.actualRef,
 				Fetched:          len(inputs),
 			})
 			continue
@@ -139,13 +212,13 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 
 		res, err := s.actual.ImportTransactions(ctx, actualRef, inputs, importOpts)
 		if err != nil {
-			return nil, fmt.Errorf("import into Actual account %q: %w", actualRef, err)
+			return nil, fmt.Errorf("import into Actual account %q: %w", target.actualRef, err)
 		}
 
 		acctSummary := AccountSummary{
 			UpAccountName:    upAcct.Attributes.DisplayName,
 			UpAccountID:      upAcct.ID,
-			ActualAccountRef: actualRef,
+			ActualAccountRef: target.actualRef,
 			Fetched:          len(inputs),
 			Added:            len(res.Added),
 			Updated:          len(res.Updated),
@@ -158,18 +231,19 @@ func (s *Syncer) Run(ctx context.Context, opts Options) (*Summary, error) {
 
 		s.logger.Info("imported account transactions",
 			"upAccount", upAcct.Attributes.DisplayName,
-			"actualAccount", actualRef,
+			"actualAccount", target.actualRef,
 			"added", acctSummary.Added,
 			"updated", acctSummary.Updated,
 			"skipped", acctSummary.Skipped,
 		)
 	}
 
-	if !opts.DryRun && (summary.TotalAdded > 0 || summary.TotalUpdated > 0) {
+	if !opts.DryRun && (summary.CreatedAccounts > 0 || summary.TotalAdded > 0 || summary.TotalUpdated > 0) {
 		if err := s.actual.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("commit to Actual Budget server: %w", err)
 		}
 		s.logger.Info("committed changes to Actual Budget",
+			"createdAccounts", summary.CreatedAccounts,
 			"added", summary.TotalAdded,
 			"updated", summary.TotalUpdated,
 			"skipped", summary.TotalSkipped,

@@ -31,6 +31,12 @@ type Config struct {
 	// AccountMapping maps an Up Bank account ID or Display Name to an Actual Budget
 	// account ID or Name.
 	AccountMapping map[string]string
+	// SyncAllAccounts syncs every active Up Bank account, using AccountMapping as
+	// overrides and matching unmapped Up accounts by Display Name.
+	SyncAllAccounts bool
+	// AutoCreateAccounts creates missing target accounts in Actual Budget on the fly
+	// (never deletes or closes existing accounts).
+	AutoCreateAccounts bool
 
 	DryRun   bool
 	LogLevel string
@@ -77,6 +83,22 @@ func LoadFromEnv(requireMapping bool) (*Config, error) {
 		cfg.DryRun = b
 	}
 
+	if v := strings.TrimSpace(os.Getenv("SYNC_ALL_ACCOUNTS")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SYNC_ALL_ACCOUNTS %q: %w", v, err)
+		}
+		cfg.SyncAllAccounts = b
+	}
+
+	if v := strings.TrimSpace(os.Getenv("AUTO_CREATE_ACCOUNTS")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid AUTO_CREATE_ACCOUNTS %q: %w", v, err)
+		}
+		cfg.AutoCreateAccounts = b
+	}
+
 	mapping, err := loadAccountMapping(
 		strings.TrimSpace(os.Getenv("ACCOUNT_MAPPING")),
 		strings.TrimSpace(os.Getenv("ACCOUNT_MAPPING_FILE")),
@@ -106,8 +128,8 @@ func (c *Config) Validate(requireMapping bool) error {
 	if c.ActualSyncID == "" {
 		return errors.New("ACTUAL_SYNC_ID is required")
 	}
-	if requireMapping && len(c.AccountMapping) == 0 {
-		return errors.New("ACCOUNT_MAPPING or ACCOUNT_MAPPING_FILE is required (run with --list-accounts to inspect available accounts)")
+	if requireMapping && !c.SyncAllAccounts && len(c.AccountMapping) == 0 {
+		return errors.New("ACCOUNT_MAPPING, ACCOUNT_MAPPING_FILE, or SYNC_ALL_ACCOUNTS=true is required (run with --list-accounts to inspect available accounts)")
 	}
 	return nil
 }

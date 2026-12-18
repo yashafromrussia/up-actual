@@ -79,10 +79,12 @@ func run(listAccounts, dryRunFlag bool) error {
 
 	s := syncer.New(upClient, actualClient, logger)
 	summary, err := s.Run(ctx, syncer.Options{
-		AccountMapping: cfg.AccountMapping,
-		LookbackDays:   cfg.LookbackDays,
-		IncludeHeld:    cfg.IncludeHeld,
-		DryRun:         cfg.DryRun,
+		AccountMapping:     cfg.AccountMapping,
+		SyncAllAccounts:    cfg.SyncAllAccounts,
+		AutoCreateAccounts: cfg.AutoCreateAccounts,
+		LookbackDays:       cfg.LookbackDays,
+		IncludeHeld:        cfg.IncludeHeld,
+		DryRun:             cfg.DryRun,
 	})
 	if err != nil {
 		return err
@@ -90,6 +92,7 @@ func run(listAccounts, dryRunFlag bool) error {
 
 	logger.Info("sync complete",
 		"accounts", len(summary.Accounts),
+		"createdAccounts", summary.CreatedAccounts,
 		"added", summary.TotalAdded,
 		"updated", summary.TotalUpdated,
 		"skipped", summary.TotalSkipped,

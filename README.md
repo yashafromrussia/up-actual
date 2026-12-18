@@ -20,8 +20,10 @@ A lightweight, pure-Go (`CGO_ENABLED=0`) CLI and container image that syncs tran
 | `ACTUAL_PASSWORD` | Yes* | — | Actual server password (*or provide `ACTUAL_TOKEN`) |
 | `ACTUAL_SYNC_ID` | Yes | — | Budget Sync ID (Actual *Settings → Advanced → Sync ID*), File ID, or unique name |
 | `ACTUAL_ENCRYPTION_PASSWORD` | If E2EE | — | End-to-end encryption password for encrypted budgets |
-| `ACCOUNT_MAPPING` | Yes* | — | JSON object mapping Up account ID or Display Name → Actual account ID or Name (*or use `ACCOUNT_MAPPING_FILE`) |
+| `ACCOUNT_MAPPING` | Yes* | — | JSON object mapping Up account ID or Display Name → Actual account ID or Name (*optional if `SYNC_ALL_ACCOUNTS=true` or `ACCOUNT_MAPPING_FILE` is set) |
 | `ACCOUNT_MAPPING_FILE` | No | — | Path to a JSON file containing the account mapping (ideal for a Kubernetes `ConfigMap`) |
+| `SYNC_ALL_ACCOUNTS` | No | `false` | Sync every active Up Bank account (uses `ACCOUNT_MAPPING` as overrides, matches remaining accounts by Display Name) |
+| `AUTO_CREATE_ACCOUNTS` | No | `false` | Automatically create missing target accounts in Actual Budget on the fly (never deletes or closes existing accounts) |
 | `UP_LOOKBACK_DAYS` | No | `14` | Days of Up Bank history to fetch (`0` = all history) |
 | `UP_INCLUDE_HELD` | No | `true` | Import `HELD` transactions as uncleared and update them when `SETTLED` |
 | `ACTUAL_DATA_DIR` | No | temp dir | Optional persistent directory for caching `db.sqlite` across runs |
