@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/yashafromrussia/up-actual/compare/v0.1.0...v0.1.1) (2026-12-18)
+
+
+### Features
+
+* add SYNC_ALL_ACCOUNTS, AUTO_CREATE_ACCOUNTS, and fast native cross-compile Dockerfile ([636505c](https://github.com/yashafromrussia/up-actual/commit/636505c5fbf70549fdb5eff342b85c47b11a4f09))
+
 ## 0.1.0 (2026-12-17)
 
 
